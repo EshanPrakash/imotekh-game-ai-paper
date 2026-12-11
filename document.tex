@@ -1,0 +1,308 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage{oxycomps}
+\usepackage[T1]{fontenc}
+\addbibresource{references.bib}
+\AtBeginBibliography{\raggedright\Urlmuskip=0mu\relax}
+\hypersetup{pdftitle={Project Imotekh: Building a Computer Opponent for Warhammer 40,000},pdfauthor={Eshan Prakash},hidelinks}
+\title{Project Imotekh: Building a Computer Opponent for Warhammer 40,000}
+\author{Eshan Prakash}
+\affiliation{Occidental College}
+\email{eprakash@oxy.edu}
+
+\begin{document}
+\maketitle
+\begin{abstract}
+Project Imotekh developed two computer opponents for Warhammer 40,000 to test whether an algorithm could be made to both play Warhammer 40,000 and be fun for humans to play against. The first algorithm, Imotekh, selects its highest-scoring moves and attacks every time, while its "fun" counterpart Szeras uses a fixed blunder filter to rule out actions that score too far below the best action it finds. Szeras favors the highest-scoring eligible actions more strongly when behind and eases off as its lead grows by choosing more evenly among them. Two participants first played Imotekh in Total Annihilation, then five participants played against both Szeras and Imotekh in Objectives. Most users found Szeras fairer or felt their tactical responses could pay off, and two playtesters asked to play again in their own time. These interviews suggest that Szeras' changes improved fun for most participants over Imotekh, with opinions varying based on skill level and familiarity with Warhammer's rules.
+\end{abstract}
+
+\section{Introduction and Problem Context}
+
+Warhammer 40,000 is a tabletop strategy game in which two players command armies of miniatures. A computer opponent would allow someone to play a game of Warhammer without needing to arrange one with another person, although whether or not they wanted to continue playing against this computer opponent would depend on how fun the opponent felt to play against. The goal of Project Imotekh was to build an opponent that could play Warhammer 40,000 and be fun enough that a player would want to play again. This approach follows Dill's argument that game artificial intelligence should begin with the experience it creates for the player \cite{dill2014}.
+
+In Warhammer 40,000, each army is made up of units, which are groups of one or more miniatures that receive orders together. Because a unit's destination affects what it can shoot and how far it must charge, the algorithm has to judge a move partly by what it makes possible later in the turn. A charge still depends on whether the dice allow a unit to cover the required distance, and once units reach melee combat, either side may be called on to choose the next unit to fight. This means that the algorithm has to consider combinations of moves across its army, the possible results of its own choices, and the replies available to the other player, all within a time that allows play to continue at a reasonable pace.
+
+Imotekh and Szeras share the same Deployment search. After deployment, Imotekh favors its highest-scoring actions, while Szeras can choose among several near-best actions, easing off when ahead, and playing more accurately when behind. This design draws on Wu et al.'s method for varying a Go program's strength and on findings that players reported greater enjoyment in closer matches \cite{wu,defeat}.
+
+Both opponents play a subset of the tenth-edition rules in Bloodgames, a separate Warhammer 40,000 game environment that maintains the battlefield and resolves the rules. The human player chooses the army lists for both sides and selects a mission, which determines what the armies are trying to achieve. In Total Annihilation, the goal is to destroy the opposing army, and the score reflects the value of destroyed enemy units with a bonus for defeating the enemy commander. In Objectives, the goal is to earn the most victory points. Holding marked objectives on the battlefield earns primary points, while destroying important enemy models, such as characters or vehicles, earns secondary points. Figure~\ref{fig:bloodgames-board}(a) shows both armies deployed around objective markers. The implemented subset of rules leaves out stratagems, which are special abilities triggered at particular points in play, because they would significantly increase the number of actions the opponents have to consider.
+
+\begin{figure*}[t]
+\centering
+\begin{minipage}[t]{0.485\textwidth}
+\centering
+\includegraphics[width=\linewidth]{bloodgames-deployment.png}\par
+\small (a) Board after deployment
+\end{minipage}\hfill
+\begin{minipage}[t]{0.485\textwidth}
+\centering
+\includegraphics[width=\linewidth]{szeras-movement-thinking.png}\par
+\small (b) Szeras's Movement search
+\end{minipage}
+\caption{Deployment and movement planning in Bloodgames. (a) Two Imotekh-controlled armies are deployed around terrain and objective markers. (b) In a separate match, yellow outlines show proposed model positions in a candidate Szeras plan, and yellow lines connect them to the models' current positions.}
+\label{fig:bloodgames-board}
+\end{figure*}
+
+The evaluation uses interviews with players who faced both opponents to examine how each opponent felt to play and whether players found Szeras fun to play against.
+
+\section{Technical Background}
+
+\subsection{Game states and position evaluation}
+
+A \emph{game state} records the information needed to determine what can happen next. In Fight, the phase for melee combat, it records where the surviving miniatures (models) are, which units can still attack, and whose choice comes next. A \emph{game tree} represents how that state can change. Its root is the starting position, and each branch represents a choice or an outcome, so a path through the tree describes one possible continuation. For example, assigning a unit's attacks to targets within reach produces several possible positions depending on the dice.
+
+Search depth limits how many decisions the search follows from the root. When it reaches the limit, an \emph{evaluation function} estimates the value of the position so the search can compare continuations that end before the match is decided \cite{shannon1950}. For example, moving a unit closer to an objective marker can make it easier to capture that marker on a later turn. The evaluation can assign the new position a higher value even before the unit earns any points.
+
+\subsection{Looking ahead through choices and dice}
+
+In \emph{minimax}, the search scores each position from the algorithm's perspective. When the algorithm chooses, the search takes the highest score among the possible actions. When the opponent chooses, the search assumes the opponent will take the action that gives the algorithm the lowest score \cite{shannon1950}. At a \emph{chance node}, such as a dice roll, the search multiplies the value of each possible outcome by its probability and adds the results. This expected value is $\sum_i p_i V(s_i)$, where $p_i$ is the probability of outcome $i$ and $V(s_i)$ is the value of the resulting state. \emph{Expectiminimax} combines all three cases \cite[pp.~211--212]{russell2022}. \emph{Expectimax} combines decisions by one side with chance outcomes.
+
+In one example, the algorithm can start a Fight with either of two units. If it chooses the first unit, the opponent can reply with an attack worth 2 to the algorithm or with one whose dice outcomes give the algorithm either 0 or 8 with equal probability. The latter reply is worth $0.5(0)+0.5(8)=4$ on average. Because the opponent can choose the reply worth 2, the search assigns that value to the first opening. If the replies to the second opening are worth 3 and 5, the opponent can hold the algorithm to 3. The algorithm chooses the second opening because it expects a score of 3 against the opponent's best reply, compared with 2 for the first.
+
+\subsection{Limiting search work}
+
+The \emph{branching factor} is the number of branches at a node. As the number of actions or outcomes increases, a search has more positions to evaluate even if its depth stays the same. \emph{Iterative deepening} allows the algorithm to search those positions within a time budget by completing a shallow search first, then attempting progressively deeper searches. If time runs out, it can use the result from the last depth it completed \cite{marsland1986}.
+
+\emph{Pruning} skips a branch when examining it further cannot change the decision. In minimax, \emph{alpha-beta pruning} tracks the scores both sides can secure based on the actions already examined. For example, the algorithm might find an opening worth 3 and then discover that the opponent has a reply to a different opening that is worth 2 to the algorithm. The opponent always has that reply available, so the second opening cannot beat the first, and the search can stop examining it \cite{knuth1975}. A single poor dice outcome gives no such guarantee because the other outcomes can raise the average. At a chance node, the search therefore uses the probabilities and possible values of the remaining outcomes to bound the expected value. It can stop when even the upper bound falls below the value of an alternative the algorithm has already found \cite{ballard1983}.
+
+Another way to limit work at a chance node is to group outcomes and evaluate one representative for each group. Grouping reduces the number of positions to examine at the cost of losing some detail about what happened in each outcome. Two amounts of damage that belong to the same group can remove different numbers of models, for example, which matters if the surviving models still have a chance to attack.
+
+The search can also reuse work when two paths reach the same state, a situation known as a \emph{transposition}. If two units each fire at a different target, either firing order can leave the same models surviving and the same units still able to shoot. A transposition table saves the evaluation so it can be reused when the state and search conditions match \cite{marsland1986}. The Shooting and Charge searches use both the state and the remaining depth when looking up decision values, since seeing one choice further ahead can change the value of the same position.
+
+\subsection{Sampling placements and movement plans}
+
+Monte Carlo tree search (MCTS) uses the results of earlier simulations to choose what to examine next. In each iteration, it follows branches from the current position, may add a new branch, and evaluates a simulated continuation called a \emph{rollout}. It then updates the score estimates and visit counts for the nodes it passed through. In Deployment, a rollout can include placing a friendly unit and then deciding where the opponent might place its next unit. Upper Confidence Bounds applied to Trees (UCT) favors branches with high average scores while giving an exploration bonus to branches with fewer visits \cite{browne2012,kocsis2006}. \emph{Progressive widening} limits how many branches the search can add at a node until that node has been visited more often \cite{couetoux2011}.
+
+Movement instead has to combine orders for several units into an army-wide plan. Even two units with three options each give nine combinations before the search checks which ones are legal. In Onta{\~n}{\'o}n's na\"ive sampling method, the result of testing a whole plan informs the estimates for both that plan and its individual orders \cite{ontanon2013,ontanon}. The estimates for individual orders help the search assemble combinations it has yet to try, while the estimates for whole plans help it decide which combinations are worth revisiting. Evaluating only the individual orders would lose information about how they interact, since a unit that moves into a position can leave the next unit without room to land there.
+
+\subsection{Choosing among scored actions}
+
+A \emph{selection policy} uses search scores to decide which action to play. A policy can exclude actions that score too far below the best, acting as a blunder filter, while drawing from the rest, as Wu et al.\ did to vary the strength of a Go program \cite{wu}. In a weighted draw, \emph{temperature} controls how strongly the probabilities favor higher scores. A higher temperature gives the eligible actions more nearly equal probabilities. This draw selects the action to attempt, while chance nodes represent what may happen afterward.
+
+\section{Prior Work}
+
+\subsection{Search under opposing choices and chance}
+
+Shannon proposed comparing chess moves and their replies by scoring positions that the search reached before the game ended \cite{shannon1950}. Russell and Norvig credit Donald Michie with expectiminimax, which extends adversarial search to games in which moves can also lead to chance outcomes \cite{russell2022}. The two ideas come together in Fight because an attack's dice outcomes affect who survives to reply, and the algorithm still needs a way to compare the resulting positions when its lookahead reaches the depth limit.
+
+Knuth and Moore analyzed how alpha-beta pruning can reduce the work of minimax while returning the same result as the unpruned search \cite{knuth1975}. Ballard developed bounds that account for how much the remaining chance outcomes could change an expected value \cite{ballard1983}. Imotekh uses that reasoning to limit the number of damage outcomes it must consider in Fight. It groups the outcomes first, so the bounds apply to the representative damage values in the grouped distribution.
+
+\subsection{Searching large sets of actions}
+
+Browne et al.\ describe how Monte Carlo tree search uses earlier simulations to guide later ones \cite{browne2012}, and Kocsis and Szepesv{\'a}ri developed UCT to allocate visits across branches \cite{kocsis2006}. Cou{\"e}toux et al.\ describe progressive widening and extend it to account for distinct chance outcomes in continuous spaces \cite{couetoux2011}. In Deployment, Imotekh uses UCT and ordinary progressive widening to manage a large set of possible placements. A placement also takes up space that later units could have used, so the search needs to compare what placing a unit now leaves open for both sides.
+
+Movement presents a different branching problem because each plan combines orders for several units. In real-time strategy games where units receive individual orders, Onta{\~n}{\'o}n found that na\"ive sampling compared favorably with other sampling strategies as the branching factor increased in his experiments \cite{ontanon2013,ontanon}. This approach fits Movement because past scores for individual orders can guide which combinations to try, while a simulation of the whole plan captures how one unit's movement affects another's.
+
+\subsection{Designing the opponent's choices}
+
+Dill argues that game AI should be designed around the player's experience \cite{dill2014}. Wu et al.\ showed how the final choice of move can change a Go program's playing strength. They excluded moves with too few visits relative to the most visited move and drew among the remaining moves according to their visit counts \cite{wu}. Szeras applies a similar cutoff and weighted draw to search scores.
+
+Spronck et al.\ used past encounters to adjust the weights of tactical rules in a role-playing game, and their difficulty-scaling method could also withhold the highest-weight rules to weaken the opponent \cite{spronck2006}. This work illustrates how changing which actions a system is likely to choose can change its effective strength. Szeras varies the weights according to the score difference in the current match and retains the same cutoff for eligible actions.
+
+In a fighting game, Demediuk et al.\ found that an agent trying to keep its health exactly equal to the player's tended to wait for the player to act. Allowing a range of acceptable health differences gave their proactive variant room to attack \cite{demediuk2017}. This informed Szeras's rule for when to end Shooting or Charge. Szeras ends the phase when doing so scores at least as well as any available attack or charge. A complementary finding comes from chess, where McIlroy-Young et al.\ found that reducing Stockfish's search depth did not reliably reproduce the moves of players at corresponding skill levels \cite{mcilroy2020}. Szeras keeps Imotekh's depth limit and varies which scored action it plays.
+
+\subsection{Enjoyment in games}
+
+Abuhamdeh et al.\ found that players reported greater enjoyment in closer matches, even though winning by a wide margin made them feel most competent. In a second study, more participants chose to replay the game they had won narrowly when asked to choose between two games \cite{defeat}. The enjoyment result motivated using the score difference to vary Szeras's choices.
+
+Ryan et al.\ found that feeling capable and in control was associated with greater enjoyment and a stronger preference for playing again \cite{ryan2006}.
+
+\section{Methods}
+
+\subsection{Choosing the mission format}
+
+P1 and P2 played against Imotekh in Total Annihilation before Objectives and Szeras were developed. Both found Imotekh overwhelming and did not find those matches fun. P2 commented, \lq\lq Annihilation is inherently un-fun\rq\rq{}. P1 explained, \lq\lq Warhammer rewards alpha-striking in Annihilation, it gets boring after a bit\rq\rq{}, with the term "Alpha Strike" referring to a strong opening attack intended to cripple the opposing army. P1 supported switching to Objectives, which became the primary format for the comparison of the two opponents.
+
+\subsection{From the game state to an action}
+
+Bloodgames is a simulator and rules engine developed separately from Project Imotekh. It hosts both opponents, maintains the live board, checks whether their actions are legal, and rolls the dice required by the rules. Unit profiles and weapon statistics come from OpenHammer API, a separate project developed to make Warhammer 40,000 unit data available to other programs \cite{openhammer}. When it is the computer's turn to act, its controller takes a snapshot of the game that records the surviving models, their positions, the mission score, and the units that have already acted. The opponent evaluates alternatives on copies of that snapshot and sends the chosen action back to Bloodgames to carry out.
+
+How much the opponent decides at once depends on the phase. In Deployment it proposes one placement, whereas in Movement it plans orders for the army because moving one unit can change where another can go, which would balloon branching factor. Shooting and Charge return one unit's action or an instruction to end the phase, so the opponent can plan its next action after seeing what happened on the live board. Fight also proceeds one choice at a time, with the algorithm selecting an eligible unit and targets whenever its side is called on to fight.
+
+The configured search budget is 60 seconds per Deployment placement, army-wide Movement plan, or decision in Shooting, Charge, or Fight. Movement reserves time for rescoring its shortlist. Shooting, Charge, and Fight let depth one finish before enforcing the deadline on deeper searches. This means that in certain cases an in-progress computation can make a decision take longer than the configured time budget.
+
+\subsection{Deployment}
+
+Imotekh and Szeras share a Deployment search that selects an undeployed unit and proposes where to place each of its models. The search builds an initial set of placements and checks each one again as other units take up space. Monte Carlo tree search considers how both sides could place their next units. It uses UCT to select among branches already tried and progressive widening to introduce new placements as visits accumulate \cite{kocsis2006,browne2012,couetoux2011}.
+
+To find possible placements, the algorithm tries rows, columns, and compact groups at different positions and orientations within its deployment zone. It also builds formations one model at a time, for example by looking for positions from which the unit could threaten a particular enemy. A placement must leave every base inside the zone, clear of walls and other models, with the members of the unit close enough together to satisfy the game's spacing rule. A formation that fits in the open can therefore disappear from consideration near a wall, even when the center of the unit would fit in either location.
+
+At the start of deployment, many of the enemies a unit might eventually attack are still off the board. To compare placements while that information is missing, the algorithm gives undeployed enemy units temporary positions for scoring. It can then rank a starting position by the shots or charges it might make possible after the unit's first move. These stand-ins never commit the opponent to a location. As the search explores an actual reply, the placement it tries has to fit the board left by the preceding choice. Because these rankings determine which placements enter the tree, a legal starting position that none of them retains can still be overlooked.
+
+The tree path and rollout simulate up to three placements in total. To score the resulting board, the search assigns provisional positions to units still waiting to deploy when it can find those positions. Because neither side knows who will take the first turn, the evaluator scores each possible first player from that player's perspective, then takes half the algorithm's score minus half the opponent's score. It also adds half the algorithm's estimated gain in shooting potential from moving out of its starting positions and subtracts half the opponent's corresponding gain. The search returns its most-visited opening placement, which Bloodgames checks on the live board before using it. If the search produces no usable placement, Bloodgames can use its own placement routine.
+
+The search reuses calculations for units in unchanged provisional positions. The short rollout can miss cases where a later unit turns out to have little space left once other units have deployed. If an army has an eligible redeployment ability, both bots reuse the Deployment search to estimate which units would gain from a new placement.
+
+\subsection{Movement}
+
+Movement uses Onta{\~n}{\'o}n's na\"ive sampling method to search plans made up of orders for individual units \cite{ontanon2013,ontanon}. The opponent generates candidate orders for each eligible unit, including staying in place. Estimates for individual orders help it build combinations it has yet to try, and estimates for whole plans help it decide which combinations to revisit. It simulates the orders in sequence because an earlier move can block a later unit's destination. The score of the resulting board updates the estimates for the plan and for the individual orders the simulator actually carried out.
+
+For each unit, the first candidate is to hold its current position. A unit that can move freely also receives possible ordinary moves and Advances, whereas a unit that can withdraw from close combat receives possible Fall Back orders. The destination of each order specifies where each model would finish. The algorithm ranks these orders several ways. A firing position can rank well because a weapon has a clear shot at a valuable target, while another position can rank well because the unit would be harder to charge. In Objectives, one ranking favors moves that bring the unit closer to a marker while limiting its exposure to enemy fire. The search takes the top suggestion from each ranking before moving to their second suggestions, keeping a destination only once if the same order appears on several lists.
+
+Two friendly units may both be able to reach a gap between pieces of terrain. Either unit might have a good shot from the gap, so each can receive an order to move there. When the search tries those orders together, however, the first unit to move can occupy the space the second would need. The search scores the board with the second unit at the position it could actually reach and credits that result to the orders it carried out. This distinction matters when building the next plan. The search can learn that sending one unit forward and leaving the other in place works well together, even when moving forward looked promising for each unit considered alone.
+
+The value of that board reflects what the new positions make possible later in the turn. The evaluator considers shots and charges that the army could attempt as well as threats from opposing units. In Objectives it also accounts for opportunities to reach or hold markers, so a move can improve the position by putting an objective within reach on a later turn. If units have the Scouts ability, each algorithm uses its Movement search for their pre-turn moves, with a budget of 60 seconds per eligible unit. These moves use ordinary movement within the Scouts distance and exclude Advances.
+
+An Advance adds a randomly rolled distance to a unit's move, so a strong score on one trial could reflect an unusually favorable roll. The search shortlists the plan tried most often and plans that scored well in individual trials. It simulates each shortlisted plan again, using the same set of random seeds for every plan, then averages its scores across those trials. Imotekh chooses the plan with the highest average, while Szeras uses the averages to weight its choice.
+
+While the search is running, the Thinking view can display the plan sampled most often so far by drawing yellow outlines around its proposed destinations and connecting them to the models' current positions (Figure~\ref{fig:bloodgames-board}(b)). That plan is an intermediate result, since the search can reach a different choice when it rescores the shortlist. Bloodgames clears the overlay when the search ends and the controller begins carrying out the selected plan.
+
+The controller carries out the plan one unit at a time and submits the intermediate points of each route so Bloodgames can check the path around terrain. If an earlier move blocks the destination of an ordinary move or a Fall Back (a move out of close combat), the controller can substitute the previously tried order with the highest average score among those whose destinations are still open, or leave the unit in place. The simulator applies the same substitution when it scores a plan. For an Advance, the actual roll determines how far the unit can move, so the controller can stop partway to the planned destination if the roll falls short.
+
+\subsection{Shooting}
+
+Where units finish Movement determines which targets they can shoot. The Shooting search uses expectimax to choose which friendly unit fires next and which enemies each of its weapons should target. It estimates the value of the resulting boards by weighting them by the probabilities of their damage outcomes. It groups those outcomes in the same way as the Fight search to limit the number of boards it has to examine. Once Bloodgames resolves the chosen shots, the next decision begins from the resulting live position. The live game can ask a human defender to allocate a wound, while the search models allocation without branching on that choice.
+
+To form one shooting option, the algorithm chooses a shooter and assigns each available weapon name to an enemy it can legally target. For example, one of a unit's weapons may be able to reach either of two enemies, while its other weapon can reach only the nearer one. The search can concentrate both weapons on the nearer enemy or split fire between them. It evaluates each assignment as a whole, since destroying a target with the first weapon can leave the second with nothing to hit. Within an assignment, models carrying the same weapon can also attack under different conditions because some stand closer to the target than others. The search separates those groups when calculating damage.
+
+A shot also matters for the charges it leaves open. For instance, removing the nearest model in a target unit can make it harder for a friendly unit to charge the survivors. For every eligible friendly unit, the evaluator considers charges against one target at a time. It uses a short Fight search to estimate how much better the position would be if a charge succeeded, then weights that gain by the chance of making the charge. It credits the shooting position with each unit's best charge opportunity. Since those estimates are made separately, two units can receive credit for reaching the same enemy even if the first could destroy it.
+
+\subsection{Charge}
+
+The Charge search uses expectimax to evaluate declarations, each of which names the charging unit and the enemies it will try to reach. It finds the lowest roll that allows the charging models to reach legal positions, then estimates the probability of rolling at least that number with any applicable bonuses and rerolls. It uses that probability to weight the branch where the charge succeeds. A failed charge leaves the unit in place, and the unit has used its attempt for the phase either way.
+
+A charger may declare more than one enemy as its target. If two enemies are in reach, the algorithm considers charging either alone as well as charging both together. The joint declaration only makes sense if the charging models can finish in a legal formation that engages both enemies. Distance alone cannot settle that question when terrain or the space occupied by other models restricts where the unit can land. The algorithm discards declarations it cannot complete on any roll, then compares the remaining choices with the option of ending the phase. In this way a charge that is easy to complete against one enemy can compete with a less certain charge that would bring more enemies into the fight.
+
+To represent all successful charge rolls with one placement, the search uses the positions the models can reach on the lowest successful roll. A higher roll may bring more of the unit's models into reach or allow it to land somewhere else. In play, the controller uses the actual roll, and the next choice starts from the board left by that placement. To score a possible placement during search, the evaluator runs a limited Fight search from the simulated position.
+
+The same position can result from different orders of shots or charges, so the Shooting and Charge searches save decision values by board state and remaining depth. If another sequence reaches that state with the same depth left, the search can reuse the earlier evaluation.
+
+\subsection{Fight}
+
+The units that survived and the targets they can reach determine the choices in Fight. The search uses expectiminimax to choose an eligible unit and assign targets to its weapons, with targets determined after the fighter takes its permitted step toward the enemy. For a fighter with a choice of stances, it estimates how many points of enemy models each stance would remove for the candidate's weapon assignments, then evaluates the activation using the better stance. To simulate the activation, the search moves the unit into combat if it can, resolves the attacks, and ends with the movement allowed after attacking. These steps matter because a unit that takes damage or loses models may be less effective when its side is next asked to choose a fighter. When that side is the opponent, the search assumes it picks the reply that gives the algorithm the lowest score.
+
+To estimate what a weapon will do, the algorithm follows the steps of an attack. A hit must wound the target, and the target may still prevent the damage with a successful saving roll. The algorithm works out the chance that a single attack gets through, accounting for rules such as rerolls or extra hits. It then combines those probabilities across the attacks made with that weapon. This calculation already involves an approximation when the weapon itself rolls for how many attacks it makes. The algorithm uses the average number of attacks per model and rounds the group's total to a whole number. It also uses average damage per wound when a weapon rolls for damage. Weapons with the same averages can therefore look more alike in the search than they would if the full distributions were used.
+
+For each weapon assignment, the search groups possible damage totals into up to three ranges for low, middle, and high damage. Each group keeps the total probability of its outcomes and represents their damage with a probability-weighted average. The low and high groups contain damage totals more than one standard deviation below or above the mean, respectively, and totals closer to the mean fall into the middle group. Weighting each group by its total probability preserves the expected damage of the distribution while reducing the number of outcomes the search examines. It can still change which models survive. If a lower and a higher damage total fall in the same group, for example, the representative may leave a model standing that the higher total would destroy.
+
+At the depth limit, the search judges the remaining position in terms of the mission. In Objectives, it considers both points already earned and future scoring prospects from holding markers or destroying particular models, such as enemy characters or vehicles, so weakening control of a marker can improve the position even if the attack does little damage. In Total Annihilation, where destroying units is the objective, the evaluation values destroyed enemy units, progress toward destroying them, and attacks that are still available.
+
+Depth counts choices of units and their attacks, with the possible outcomes of one activation evaluated before the next choice. Shooting, Charge, and Fight search up to four decisions ahead in live play, and the Fight search called from Shooting or Charge uses a depth of two. Iterative deepening starts with depth one and keeps the last completed result if the deadline interrupts a deeper search \cite{marsland1986}. Pruning lets the search skip branches once their values are bounded tightly enough to decide among the alternatives. For chance nodes, that bound takes into account both the probability of the remaining outcomes and the values those outcomes could contribute \cite{ballard1983}.
+
+\subsection{How Szeras chooses an action}
+
+Imotekh can stop searching an opening attack when it establishes that even the highest possible score for that attack falls below the score of another option. Szeras needs comparable scores because it can choose among several good options. Its Shooting, Charge, and Fight searches therefore start the evaluation of each opening with the widest score bounds, independently of the best opening evaluated so far. This gives Szeras a score for each option it considers at the deepest completed search depth, at the cost of fewer opportunities to rule options out early.
+
+Following Wu et al.'s use of filtering and weighted sampling in Go \cite{wu}, Szeras applies a fixed blunder filter. Any action that scores too far below the best action evaluated is excluded. Szeras then draws from the remaining actions, giving higher scores more weight. When Szeras is behind, the draw favors the highest-scoring options more strongly. As its lead grows, a higher temperature spreads the chances more evenly among the eligible actions, letting Szeras ease off within the same cutoff.
+
+In Objectives, the match margin is the difference in banked victory points, converted to the search's scoring scale. In Total Annihilation, it is the difference in the value of units destroyed by each side, with a bonus for defeating the opposing warlord (the army's designated leader). The temperature begins to rise once the margin passes a threshold below a tie. In Objectives, Szeras can therefore start to ease off while still one victory point behind.
+
+The score used to compare actions and the score used to set the temperature answer different questions. For example, Szeras may be able to move a unit close enough to contest a marker on its next turn. The plan can receive a higher search score because of that opportunity, even though moving there has not yet earned any victory points. When Szeras draws among its movement plans, the opportunity affects how that plan ranks against the others. The temperature depends on the points the both sides have already earned in the match, so predicting that it could take the marker does not by itself cause Szeras to ease off.
+
+Shooting and Charge also allow ending the phase. Szeras ends the phase if doing so ties or beats the best shot or charge it evaluated. When an action has a higher score, the draw is limited to the shots or charges within the cutoff, so a lower-scoring option to end the phase cannot be sampled.
+
+\section{Evaluation Metrics}
+
+\subsection{Interview protocol and measures}
+
+Five participants played Objectives against Imotekh and then Szeras in semi-structured voice interviews. During play, there were asked whether algorithm decisions made sense or felt fair, and postgame they were asked if they had fun, what could improve, and any problems they encounters. Follow-up questions varied by participant. The initial Total Annihilation interviews informed the decision to set up an Objectives format, while the Objectives interviews acted as evidence for Szeras' fun.
+
+Three questions guided the comparison: Did participants enjoy facing the opponent? Would they choose to play it again? Could they understand its decisions and see a way to respond? These were determined by playtester accounts of enjoyment, desires to play again, and understanding of the algorithm's decisions during play. The evaluation reports those accounts and requests for rematches. Anonymized quotations and summaries from both rounds are in \texttt{Interview-Results.csv}.
+
+\section{Results and Discussion}
+
+\subsection{Enjoyment during play}
+
+P1 attributed an initial loss to Imotekh mainly to bad rolls, believed a rematch was winnable, and did not find the opponent unfair. P2 felt unable to win, believed Imotekh was cheating, and described the result as \lq\lq That wasn't fun at all dude\rq\rq{}. P3 found it hard to advance against Imotekh but said that dice rolls gave them a chance and that more experience might have helped. P5 was overwhelmed by both opponents and could not tell their behavior apart in practice.
+
+Most of the five playtesters found Szeras fun to play against. P1 enjoyed it in casual play. P2 found Szeras fairer and enjoyed it more than Imotekh. After attributing the first loss to keeping the Telemon on the home objective, P2 asked to play again. P3 commented, \lq\lq Might be a bit too easy, but it's fine for what it is, I still had fun\rq\rq{}.
+
+\subsection{Understandable decisions and counterplay}
+
+P4 found Szeras's movement \lq\lq more natural than Imotekh's movement\rq\rq{} and described how threatening a corner objective could make Szeras pivot or contest a different objective. Against Imotekh, gains from a tactical move could disappear when units were wiped out in Shooting. P2 could follow Imotekh's decisions and still felt unable to respond.
+
+Deployment was a problem shared by both bots. P1 questioned which units Imotekh placed on its home objective and reported the same problem with Szeras, even though Imotekh's decisions in the later phases made more sense. P3 found Imotekh's deployment hard to defend against and described some of Szeras's placements as \lq\lq Imperfect deployments\rq\rq{}.
+
+\subsection{Army and interface feedback}
+
+P2's experience with Szeras varied with the opposing army list. P2 reported wins only without a Caladius Grav-Tank in the opposing army and enjoyed those matches much more. P2 also disliked the army used in play and asked for another option. P5 struggled with some army rules, asking \lq\lq What is Martial Ka'tah?\rq\rq{} and \lq\lq How did their dreadnought stand back up?\rq\rq{}. P1 and P3 also raised UI/UX concerns about the simulator itself that may have affected enjoyment independent of the algorithm.
+
+\section{Ethical Considerations}
+
+No open simulator for the tenth edition of Warhammer 40,000 was found during development. Claude Code was used to build Bloodgames quickly as a separate simulator that could host the opponents. Project Imotekh was then developed on top of Bloodgames, with its search algorithms tuned by hand over time.
+
+Imotekh depends on the private Bloodgames simulator. Distributing the integrated project would also distribute the material used to present Warhammer 40,000 in that simulator. The U.S. Copyright Office distinguishes the methods of playing a game from its text and artwork \cite{usco-games}, and Games Workshop places limits on sharing material downloaded from Warhammer Community \cite{gw-website-terms}. Keeping Bloodgames private limits distribution but also limits who can try or independently evaluate the opponent. A common game interface, as illustrated by OpenSpiel \cite{openspiel-api}, could allow the search to be studied separately on a game with original rules and artwork.
+
+The interview file uses participant identifiers and omits gender, individual skill labels, and usual factions. This lets readers trace findings to the evidence while limiting disclosure in a group of five, where combinations of details could make someone recognizable. Access also means being able to understand the game once it is available. P5's difficulty following army rules and P3's concerns about moving units show ways the simulator can make play harder independently of the opponent.
+
+\section{Conclusion}
+
+Project Imotekh set out to make Szeras a fun opponent for Warhammer 40,000. After deployment, Szeras uses a blunder filter to rule out actions that score too far below the best it found. It favors the highest-scoring eligible actions more strongly when behind and eases off by drawing more evenly among them as its lead grows. Most of the five playtesters found Szeras fun to play against. In Objectives, P4 reported that tactical decisions felt more consequential against Szeras. P2 reported losing the first game against Szeras and asked to keep playing. P1 enjoyed Szeras in casual play, and P3 reported having fun against it. Deployment is a separate target for improvement because both opponents use the same search and both drew criticism there.
+
+\appendix
+\section{Replication Instructions}
+
+The root of the private Bloodgames repository can be imported into Godot 4.6.3. Once the resources finish importing, the main scene can be run. An internet connection is required when unit statistics are absent from the local OpenHammer cache.
+
+An example match uses \emph{Shield Host (Codex) 1k} for both armies and \emph{Objectives (Take and Hold)} as the mission. The setup screen lists Imotekh and Szeras under \emph{Opponent AI (Player B)}. Selecting \emph{Start Battle} loads the armies, and the first roll-off assigns Attacker and Defender. The player then deploys their units as the opponent deploys its own. After deployment and any redeployments, \emph{Determine First Turn} opens the next roll-off, and \emph{Continue} begins play once that roll-off is complete.
+
+\section{Code Architecture Overview}
+
+Figure~\ref{fig:bot-architecture} shows where the opponents' main searches fit into a match. Deployment sets up the armies before play begins, with redeployment and Scouts moves when eligible. A regular turn begins with Command, which the simulator handles separately from these searches, then proceeds through Movement, Shooting, Charge, and Fight. Szeras extends the searches for those four phases and shares the Deployment search with Imotekh.
+
+\begin{figure*}[!t]
+\centering
+\definecolor{phasegray}{RGB}{229,230,234}
+\definecolor{searchcream}{RGB}{255,240,230}
+\definecolor{posterorange}{RGB}{199,59,13}
+\newcommand{\postertip}[1]{\rotatebox{#1}{\begin{picture}(0,0)
+\put(-4,-2.3){\rotatebox{30}{\rule{4.7pt}{0.7pt}}}
+\put(-4,2.3){\rotatebox{-30}{\rule{4.7pt}{0.7pt}}}
+\end{picture}}}
+\begin{minipage}[t]{0.49\linewidth}
+\centering
+\textbf{(a) Main searches}\par\medskip
+\setlength{\unitlength}{1pt}
+\newcommand{\posterrow}[3]{%
+\put(26,#1){\color{phasegray}\rule{70pt}{31pt}}
+\put(26,#1){\makebox(70,31){\textbf{#2}}}
+\put(118,#1){\color{searchcream}\rule{112pt}{31pt}}
+\put(118,#1){\color{posterorange}\framebox(112,31){\color{black}\shortstack{#3}}}
+\put(100,\numexpr#1+15\relax){\color{posterorange}\rule{12pt}{0.7pt}}
+\put(112,\numexpr#1+15\relax){\color{posterorange}\postertip{0}}}
+\newcommand{\posterdown}[1]{\put(61,#1){\color{posterorange}\rule{0.7pt}{13pt}}\put(61,#1){\color{posterorange}\postertip{-90}}}
+\begin{picture}(234,228)
+\posterrow{192}{Deployment}{Monte Carlo\\tree search}
+\posterrow{144}{Movement}{Na\"ive sampling}
+\posterrow{96}{Shooting}{Expectimax}
+\posterrow{48}{Charge}{Expectimax}
+\posterrow{0}{Fight}{Expectiminimax}
+\posterdown{178}\posterdown{130}\posterdown{82}\posterdown{34}
+\put(10,15){\color{posterorange}\rule{14pt}{0.7pt}}
+\put(10,15){\color{posterorange}\rule{0.7pt}{144pt}}
+\put(10,159){\color{posterorange}\rule{14pt}{0.7pt}}
+\put(24,159){\color{posterorange}\postertip{0}}
+\end{picture}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\linewidth}
+\centering
+\textbf{(b) How Szeras picks a move}\par\medskip
+\setlength{\unitlength}{1pt}
+\begin{picture}(230,228)
+\put(11,30){\color{posterorange}\rule{17pt}{166pt}}
+\put(37,30){\color{posterorange}\rule{17pt}{154pt}}
+\put(63,30){\color{posterorange}\rule{17pt}{144pt}}
+\put(89,30){\color{posterorange}\rule{17pt}{134pt}}
+\put(115,30){\color{phasegray}\rule{17pt}{100pt}}
+\put(141,30){\color{phasegray}\rule{17pt}{78pt}}
+\put(167,30){\color{phasegray}\rule{17pt}{50pt}}
+\put(193,30){\color{phasegray}\rule{17pt}{25pt}}
+\put(0,30){\rule{220pt}{0.5pt}}
+\multiput(0,145)(10,0){22}{\rule{6pt}{0.8pt}}
+\put(7,201){\makebox(30,14){best}}
+\put(174,150){\makebox(46,14)[r]{cutoff}}
+\put(0,7){\makebox(230,14){Candidates ranked by search score}}
+\end{picture}
+\end{minipage}
+\caption{(a) Main searches in match order. Optional redeployment and Scouts moves reuse the Deployment and Movement searches, respectively. Command has no separate search. (b) The blunder filter excludes the gray options below the cutoff. Szeras favors the highest orange bars more strongly when behind and draws more evenly among the orange options as its lead grows.}
+\label{fig:bot-architecture}
+\end{figure*}
+
+Each search receives the information needed for its phase, including the units, model positions, mission scores, and units that have already acted. Deployment additionally needs the units waiting to deploy and their zones. Its result places one unit, while Movement returns an ordered army plan. Shooting and Fight return a unit and weapon assignments. Charge returns a unit and the enemies it will attempt to reach. Shooting and Charge can also choose to end the phase.
+
+The searches use copies of the starting state to try alternatives and score their consequences. When background computation is enabled, both bots can prepare Movement candidates and cache intermediate results from the opposing side's Shooting phase onward. They still run the decision search from the live board when it is time to act. Deployment reuses Movement's position evaluator, while Shooting and Charge can call Fight searches to judge the close combat their choices could create. The Movement controller, which captures the board and passes it to the search, is the starting point for adjusting how the algorithm approaches an objective. Missing approaches can be addressed in the candidate generator, while approaches that the search considers but ranks poorly can be addressed in the position evaluator. The controller plays the returned plan one unit at a time through the simulator's legality checks. If a chosen move is rejected in live play, comparing the simulated landing position with the board after the preceding unit moved can help identify the cause. Both bots share candidate generation and evaluation, while Szeras changes how the final plan is selected.
+
+Szeras extends Movement, Shooting, Charge, and Fight. Movement draws among plans tested again at the end of search, while the other three extensions also score opening options independently before selecting among those close to the best (Figure~\ref{fig:bot-architecture}(b)). All four use the same blunder filter and adjust the draw according to the match score. When Szeras trails, the weights favor the highest scores more strongly. As its lead grows past the threshold, the probabilities become more even among the eligible actions.
+
+\newpage
+\printbibliography
+
+\end{document}
